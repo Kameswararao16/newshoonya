@@ -16,7 +16,9 @@ NIFTYALL = pd.read_csv("FNO_LotSize_Expiry.csv")
 NIFTYALL = NIFTYALL.set_index("Symbol").to_dict("index")
 
 redisObject = redis.Redis(host='localhost', port=6379, db=0)
-#=======================================================
+keyBuy = "HTA:Buy"
+keyState = "HTA:State"
+#============================================================
 #login to API
 from api_helper import NorenApiPy
 
@@ -184,6 +186,7 @@ def placeSellorder():
         if activePositions[pos]['symname'] not in NIFTYALL:
             print(f"Symbol {pos} not found in NIFTYALL. Skipping...")
             continue
+
         bPrice = float(activePositions[pos]['netavgprc'])
         tolerence = 0.15*NIFTYALL[activePositions[pos]['symname']]['StrikeDiff']
         if(NIFTYALL[activePositions[pos]['symname']]['StrikeDiff'] <= 20):
@@ -191,12 +194,13 @@ def placeSellorder():
         print("====>tolerence: ", str(tolerence))
         tPrice = roundOffCost(bPrice - tolerence)
         print("====>SL LMT Price: ", str(tPrice))
+        if tPrice < 0: tPrice = 0.1
 
         cPrice = float(activePositions[pos]['lp'])
         diff = cPrice - bPrice
         print(f"Current Price: {cPrice}, Buy Price: {bPrice}, Diff: {diff}, Tolerence: {tolerence}")
-        blocks = diff // tolerence
-        print(f"Blocks: {blocks}")
+        # blocks = diff // tolerence
+        # print(f"Blocks: {blocks}")
         # Fresh sell order
         if pos not in sellOpenOrders:
             print(f"Placing Sell Order for {pos}")
@@ -213,8 +217,7 @@ def placeSellorder():
                         price=float(tPrice),
                         trigger_price=float(tPrice),
                         retention='DAY',
-                        remarks='HTA:SL_LMT'
-    )
+                        remarks='HTA:SL_LMT')
                 print(f"Placed Sell Order: {ret}")
             except Exception as e:
                 print(f"Error processing:{e}")   
@@ -233,35 +236,94 @@ def placeSellorder():
             except Exception as e:
                 print(f"Error processing {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}: {e}")
 
-        # Enough profit, close order
-        elif ( cPrice > (bPrice + (2*tolerence)) ):
-            print(f"Close order: {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}")
-            try:
-                api.modify_order(exchange=activePositions[pos]['exch'], 
-                                tradingsymbol=activePositions[pos]['tsym'], 
-                                orderno=sellOpenOrders[activePositions[pos]['tsym']]["norenordno"], 
-                                newquantity=activePositions[pos]['netqty'], 
-                                newprice_type='LMT', 
-                                newprice=cPrice, 
-                                newtrigger_price=cPrice)
+        else:
+            print(f"Sell order already exists for {pos} with correct quantity and price.")
+            # Get type of order
+            dname = activePositions[pos].get('dname', '').strip()
+            option_type = 'UNKNOWN'
+            if dname.endswith('PE'):
+                option_type = 'PE'
+            elif dname.endswith('CE'):
+                option_type = 'CE'
+            print(option_type)
 
-            except Exception as e:
-                print(f"Error processing {order['norenordno']}: {e}")
+            # Get data from redis
+            stateData = json.loads(redisObject.get(keyState+":"+str(activePositions[pos]['und_tk'])))
+            print(f"stateData: {stateData}")
+            # Live Data of parent symbol
+            liveData = json.loads(redisObject.get("HTA:"+str(activePositions[pos]['und_tk'])))
+            print(f"liveData: {liveData}")
+            closeOrder = False
+            pDiff = 0
+            nPrice = float(activePositions[pos]['lp'])
+            print(f"nPrice: {nPrice}")
+            if(stateData != None and liveData != None):
+                mid = (float(stateData['open']) + float(stateData['close'])) / 2
+                print(f"stateData['high']: {stateData['high']}, stateData['low']: {stateData['low']},  liveData['lp']: {liveData['lp']}")
+                if(option_type == 'PE' and  stateData['candle_color'] == "GREEN"): # (stateData['state'] == "BUY" or (stateData['state'] == "NONE" and
+                    print(f"Market condition changed to BUY mode. Try to close Sell order for {pos}.")
+                    pDiff = (float(stateData['high']) - float(liveData["lp"]))/2
+                    print(f"diff: {pDiff}")
+                    closeOrder = True
+                elif(option_type == 'CE' and  stateData['candle_color'] == "RED"): #(stateData['state'] == "SELL" or (stateData['state'] == "NONE" and
+                    print(f"Market condition changed to SELL mode. Try to close BUY order for {pos}.")
+                    pDiff = (float(stateData['low']) - float(liveData["lp"]))/2
+                    print(f"diff: {pDiff}")
+                    closeOrder = True
+            # Close the sell order if the market condition has changed
+            if(closeOrder == True):
+                try:
+                    if(pDiff > 0):
+                        nPrice =  roundOffCost(nPrice - (1.25 * pDiff))
+                    print(f"New Price: {nPrice}")
+                    # place a market order to close the position                
+                    ret = api.modify_order(exchange=activePositions[order['tsym']]['exch'], 
+                                            tradingsymbol=activePositions[order['tsym']]['tsym'], 
+                                            orderno=sellOpenOrders[activePositions[order['tsym']]['tsym']]["norenordno"], 
+                                            newquantity=activePositions[order['tsym']]['netqty'], newprice_type='LMT', 
+                                            newprice=nPrice, newtrigger_price=nPrice)
+                except Exception as e:
+                    print(f"Error processing {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}: {e}")
+        #--------------------------
+        # bOptions = {}
+        # if(buyData != None): 
+        #     # Data available
+        #     now = datetime.now()
+        #     print(f"buy options: {buyData}")
+        #     entry_time = datetime.strptime(buyData["entry_time"], "%Y-%m-%d %H:%M:%S")
+        #     elapsed = now - entry_time
+        #     print(elapsed)
+        #     if elapsed.total_seconds() < 600:
 
-        # Price moved to next block of tolerence, modify the order with updated price
-        elif ( (cPrice > bPrice)  and (cPrice > (float(sellOpenOrders[activePositions[pos]['tsym']]['prc']) + (1.5*tolerence))) ):
-            print(f"Updating Order Price: {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}")
-            try:
-                api.modify_order(exchange=activePositions[pos]['exch'], 
-                                tradingsymbol=activePositions[pos]['tsym'], 
-                                orderno=sellOpenOrders[activePositions[pos]['tsym']]["norenordno"], 
-                                newquantity=activePositions[pos]['netqty'], 
-                                newprice_type='SL-LMT', 
-                                newprice=float(tPrice+0.8*tolerence), 
-                                newtrigger_price=float(tPrice+0.8*tolerence) )
+        # # Enough profit, close order
+        # elif ( cPrice > (bPrice + (2*tolerence)) ):
+        #     print(f"Close order: {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}")
+        #     try:
+        #         api.modify_order(exchange=activePositions[pos]['exch'], 
+        #                         tradingsymbol=activePositions[pos]['tsym'], 
+        #                         orderno=sellOpenOrders[activePositions[pos]['tsym']]["norenordno"], 
+        #                         newquantity=activePositions[pos]['netqty'], 
+        #                         newprice_type='LMT', 
+        #                         newprice=cPrice, 
+        #                         newtrigger_price=cPrice)
 
-            except Exception as e:
-                print(f"Error processing {order['norenordno']}: {e}")
+        #     except Exception as e:
+        #         print(f"Error processing {order['norenordno']}: {e}")
+
+        # # Price moved to next block of tolerence, modify the order with updated price
+        # elif ( (cPrice > bPrice)  and (cPrice > (float(sellOpenOrders[activePositions[pos]['tsym']]['prc']) + (1.5*tolerence))) ):
+        #     print(f"Updating Order Price: {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}")
+        #     try:
+        #         api.modify_order(exchange=activePositions[pos]['exch'], 
+        #                         tradingsymbol=activePositions[pos]['tsym'], 
+        #                         orderno=sellOpenOrders[activePositions[pos]['tsym']]["norenordno"], 
+        #                         newquantity=activePositions[pos]['netqty'], 
+        #                         newprice_type='SL-LMT', 
+        #                         newprice=float(tPrice+0.8*tolerence), 
+        #                         newtrigger_price=float(tPrice+0.8*tolerence) )
+
+        #     except Exception as e:
+        #         print(f"Error processing {order['norenordno']}: {e}")
 
 
 # Method to round-off to its nearst block size
@@ -313,7 +375,7 @@ def buyNewPositions():
         global activePositions 
         global sellOpenOrders
         print("Buy options")
-        key = "HTA:Buy"
+        key = "HTA:Buy:26000"
         buyData = json.loads(redisObject.get(key))
         print(f"buy Data: {buyData}")
         bOptions = {}
@@ -404,7 +466,8 @@ while True:
     current_minutes = now.hour * 60 + now.minute
 
     # Trading window: 09:15 to 15:15
-    start_minutes = 9 * 60 + 16
+    start_minutes = 9 * 60 + 20
+    buy_end_minutes = 15 * 60 + 2
     end_minutes = 15 * 60 + 14
     if start_minutes <= current_minutes <= end_minutes:
         loop_start = time.time()
@@ -416,7 +479,8 @@ while True:
             cancelBuyOrders()
             placeSellorder()
             closeSellOrders()
-            buyNewPositions()
+            if start_minutes <= current_minutes <= buy_end_minutes:
+                buyNewPositions()
 
         except subprocess.CalledProcessError as e:
             print(f"Script failed: {e}")

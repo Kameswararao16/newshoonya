@@ -1,0 +1,23 @@
+Logging in to Shoonya (background)...
+Credentials submitted. Capturing auth code...
+Auth Code: 7475bb3b-7151-4fa6-bf83-cd00a5392331
+INFO:root:https://api.shoonya.com/NorenWeb/authorize/oauth?client_id=FA199969_U
+DEBUG:NorenRestApiPy.NorenApi:https://api.shoonya.com/NorenWClientAPI//GenAcsTok
+DEBUG:NorenRestApiPy.NorenApi:Req:jData={"code": "7475bb3b-7151-4fa6-bf83-cd00a5392331", "checksum": "f14415a9b861aea4702feb78b706944d2de6da1ce625f85d11ada6732a715139", "uid": "FA199969"}
+DEBUG:urllib3.connectionpool:Starting new HTTPS connection (1): api.shoonya.com:443
+DEBUG:urllib3.connectionpool:https://api.shoonya.com:443 "POST /NorenWClientAPI//GenAcsTok HTTP/1.1" 200 806
+DEBUG:NorenRestApiPy.NorenApi:Response:{"USERID":"FA199969","access_token":"45bbe3adffd54a94b0c53af6e49d9982e0bead6ffbdc485f1ce97dc6f218181d","expires_in":"1800329740","refresh_token":"621ee4e2e064658689b1155eead14293fca9813c91be107b652da05c4bfd39b6","scope":"0","actid":"FA199969","uname":"KAMESWARA RAO BELAMKONDA","prarr":[],"exch_prd":[{"exch":"NSE","prds":[]},{"exch":"NIPO","prds":[]},{"exch":"BSE","prds":[]},{"exch":"BSTAR","prds":[]},{"exch":"NFO","prds":[]},{"exch":"BFO","prds":[]},{"exch":"BIPO","prds":[]},{"exch":"NOFS","prds":[]}],"stat":"Ok","susertoken":"45bbe3adffd54a94b0c53af6e49d9982e0bead6ffbdc485f1ce97dc6f218181d","uid":"FA199969","brnchid":"HO","totp_set":"1","orarr":[],"exarr":["NSE","NIPO","BSE","BSTAR","NFO","BFO","BIPO","NOFS"],"values":[],"mws":{},"brkname":"FINV","lastaccesstime":"1792553734","lastpwdtime":"0"}
+INFO:root:
+Access token is : 45bbe3adffd54a94b0c53af6e49d9982e0bead6ffbdc485f1ce97dc6f218181d 
+Refresh token is : 621ee4e2e064658689b1155eead14293fca9813c91be107b652da05c4bfd39b6 
+User ID token is : FA199969 
+Account ID is : FA199969 
+
+INFO:root:{'Access_token': '45bbe3adffd54a94b0c53af6e49d9982e0bead6ffbdc485f1ce97dc6f218181d', 'Account_ID': 'FA199969', 'Secret_Code': 'I1Fny1fE23G9lzQAiJPAm7LQxDmj0DROC7PXHblBBECaFjy0n8n6cX0HJGQaZE02', 'UID': 'FA199969', 'client_id': 'FA199969_U', 'oauth_url': 'https://api.shoonya.com/NorenWeb/authorize/oauth'}
+DEBUG:NorenRestApiPy.NorenApi:https://api.shoonya.com/NorenWClientAPI//MWList
+DEBUG:NorenRestApiPy.NorenApi:jData={"ordersource": "API", "uid": "FA199969"}
+DEBUG:urllib3.connectionpool:Starting new HTTPS connection (1): api.shoonya.com:443
+DEBUG:urllib3.connectionpool:https://api.shoonya.com:443 "POST /NorenWClientAPI//MWList HTTP/1.1" 200 81
+DEBUG:NorenRestApiPy.NorenApi:{"request_time":"09:05:41 21-10-2026","values":["5","1","4","2","3"],"stat":"Ok"}
+INFO:root:watchlistname : {'request_time': '09:05:41 21-10-2026', 'values': ['5', '1', '4', '2', '3'], 'stat': 'Ok'}
+Both scripts completed.

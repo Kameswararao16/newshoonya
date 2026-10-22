@@ -43,6 +43,7 @@ for file in folder.glob("*.csv"):
         # 25% of high-low range of yesterdays candle
         p25 =round((high - low) * 0.25, 2)
         p05 = round((high - low) * 0.05, 2)
+        p01 = round((high - low) * 0.01, 2)
         print(f"Stock: {stock_name}, Latest candle: {latest}, 25% of range: {p25}, High: {high}, Low: {low}, 5% of range: {p05}")
         # Fill per stock data in dictionary
         previous_day_data[stock_name] = {
@@ -60,6 +61,7 @@ for file in folder.glob("*.csv"):
             "Low-75"    : round(low - (3 * p25), 2),
             "Low-100"   : round(low - (4 * p25), 2),           
             "5%_of_range": p05,
+            "1%_of_range": p01,
             "25%_of_range": p25
         }
         print(f"previous_day_data[{stock_name}]: {previous_day_data[stock_name]}")
@@ -71,15 +73,22 @@ for file in folder.glob("*.csv"):
 # ===========================================================
 # redis
 redisObject = redis.Redis(host='localhost', port=6379, db=0)
-key = "HTA:Buy"
+keyBuy = "HTA:Buy"
+keyState = "HTA:State"
 #====================================================================
 # Detect candlestick patterns
-def detect_candlestick_pattern(last_5_candles, stkname, day_high, day_low):
+def detect_candlestick_pattern(last_5_candles, stkname, token, day_high, day_low):
+
+    p_candle = last_5_candles.iloc[-2]
+    p_cc = float(p_candle["Close"])
+    p_co = float(p_candle["Open"])
 
     c_candle = last_5_candles.iloc[-1]
     c_cc = float(c_candle["Close"])
     c_co = float(c_candle["Open"])
-    c_color = "GREEN" if c_cc > c_co else "RED"
+    c_cl = float(c_candle["Low"])
+    c_ch = float(c_candle["High"])
+    c_color = "GREEN" if c_cc > c_co else "RED" if c_cc < c_co else "NONE"
     c_body = round(abs(c_cc - c_co), 2)
     c_range = round(c_candle["High"] - c_candle["Low"], 2)
     c_upper_wick = round(c_candle["High"] - max(c_candle["Open"], c_candle["Close"]), 2)
@@ -91,14 +100,54 @@ def detect_candlestick_pattern(last_5_candles, stkname, day_high, day_low):
     print(f"marubozu: {marubozu}")
     # Shooting Star - Bearish
     shooting_star = (
-        (c_upper_wick > 0.40 * c_range and c_lower_wick < 0.40 * c_range)
+        (c_upper_wick > 0.49 * c_range and c_lower_wick < 0.40 * c_range)
     )
     print(f"shooting_star: {shooting_star}")
     # Hammer- Bullish
     hammer = (
-        (c_lower_wick > 0.40 * c_range and c_upper_wick < 0.40 * c_range)
+        (c_lower_wick > 0.49 * c_range and c_upper_wick < 0.40 * c_range)
     )
     print(f"hammer: {hammer}")
+    # Bullish Engulfing
+    c_strong_body = c_body >= previous_day_data[stkname]["5%_of_range"]
+    print(f"c_strong_body: {c_strong_body}")
+    bullish_engulf =    (   c_strong_body and 
+                            p_cc <= p_co and
+                            c_cc >= c_co and
+                            (c_co <= p_cc and c_cc >= p_co) 
+    )
+    print(f"bullish_engulf: {bullish_engulf}")
+    # Bearish Engulfing
+    bearish_engulf =    (   c_strong_body and
+                            p_cc >= p_co and
+                            c_cc <= c_co and
+                            (c_co <= p_cc and c_cc >= p_co) 
+    )
+    print(f"bearish_engulf: {bearish_engulf}")
+    #------------------------Last candle indication---------------------
+    state = "NONE"
+    if ( (c_color == "GREEN" and (marubozu or bullish_engulf)) or hammer ):
+        print(f"Current candle is GREEN and indicates a potential BUY signal.")
+        # Indicate state 
+        state = "BUY"
+    elif ( (c_color == "RED" and (marubozu or bearish_engulf)) or shooting_star ):
+        print(f"Current candle is RED and indicates a potential SELL signal.")
+        # Indicate state
+        state = "SELL"
+    # Store in redis
+    stateData = {
+        "state": state,
+        "candle_color": c_color,
+        "open": str(c_candle["Open"]),
+        "close": str(c_candle["Close"]),
+        "high": str(c_candle["High"]),
+        "low": str(c_candle["Low"]),
+        "entry_time": str(c_candle["Date"])
+    }
+    redisObject.set(keyState+":"+str(token), json.dumps(stateData))
+    # Test
+    stateData = json.loads(redisObject.get(keyState+":"+str(token)))
+    print(f"stateData: {stateData}")
     #------------------------Find nearest and notify---------------------
     # Get levels and tolerance
     levels = previous_day_data[stkname]
@@ -117,18 +166,22 @@ def detect_candlestick_pattern(last_5_candles, stkname, day_high, day_low):
     if matches:
         nearest = min(matches, key=lambda x: abs(matches[x] - c_cc))
         print(stkname, nearest, matches[nearest])
+        signal_type = None
+        e_price = 0
         # Open & close above nearest level # with 25% of range
-        if(c_cc > matches[nearest] and c_co > matches[nearest]): # and (abs(c_candle["High"] - 0.15 *c_range) > matches[nearest])):
+        if(c_cc > matches[nearest] and c_co > matches[nearest]): 
             print(f"Current candle closed above the nearest level.")
             # Check if current candle is green
-            if (c_color == "GREEN" and (marubozu or hammer)):
+            if (c_color == "GREEN" and (marubozu or hammer or bullish_engulf)):
                 print(f"Current candle is GREEN.")  
                 sig = "BUY"
-                if(abs(day_low - matches[nearest]) < tolerance): 
-                    sig = "STRONG BUY"
+                if((abs(day_low - matches[nearest]) < tolerance) or (c_cl < matches[nearest])): # c_cl is liquidity sweep
+                    signal_type = "STRONG BUY"
+
+                e_price = str(matches[nearest] + previous_day_data[stkname]["1%_of_range"])
                 tg.send_telegram_alert(symbol=stkname,
-                                        signal=sig,
-                                        entry_price=str(matches[nearest]),
+                                        signal=signal_type,
+                                        entry_price=str(matches[nearest] + previous_day_data[stkname]["1%_of_range"]),
                                         stop_loss=str(matches[nearest] - tolerance),
                                         target_price="T1: " + str(matches[nearest] + previous_day_data[stkname]["25%_of_range"]) + " T2: " + str(matches[nearest] + 2*previous_day_data[stkname]["25%_of_range"]),
                                         logic=f"Yesterday's Candle",
@@ -136,42 +189,46 @@ def detect_candlestick_pattern(last_5_candles, stkname, day_high, day_low):
                                         entry_time=str(c_candle["Date"])
                                         )     
         # open & close below nearest level # with 25% of range          
-        elif(c_cc < matches[nearest] and c_co < matches[nearest]): #and (abs(c_candle["Low"] + 0.15 *c_range) < matches[nearest])):
+        elif(c_cc < matches[nearest] and c_co < matches[nearest]): 
             print(f"Current candle closed below the nearest level.")
             # Check if current candle is red
-            if (c_color == "RED" and (marubozu or shooting_star)):
+            if (c_color == "RED" and (marubozu or shooting_star or bearish_engulf)):
                 print(f"Current candle is RED.")
                 # Indicate strong sell when it is day's high
-                sig = "SELL"
-                if(abs (day_high - matches[nearest]) < tolerance): 
-                    sig = "STRONG SELL"
+                signal_type = "SELL"
+                if((abs (day_high - matches[nearest]) < tolerance) or (c_ch > matches[nearest])): # c_ch indicates liquidity sweep
+                    signal_type = "STRONG SELL"
+                
+                e_price = str(matches[nearest] + previous_day_data[stkname]["1%_of_range"])
                 tg.send_telegram_alert(symbol=stkname,
-                                        signal=sig,
-                                        entry_price=str(matches[nearest]),
+                                        signal=signal_type,
+                                        entry_price=str(matches[nearest] - previous_day_data[stkname]["1%_of_range"]),
                                         stop_loss=str(matches[nearest] + tolerance),
                                         target_price="T1: " + str(matches[nearest] - previous_day_data[stkname]["25%_of_range"]) + " T2: " + str(matches[nearest] - 2*previous_day_data[stkname]["25%_of_range"]),
                                         logic=f"Yesterday's Candle",
                                         buy_type="Intraday",
                                         entry_time=str(c_candle["Date"])
                                         )
+
+        # Update in Redis
+        if(signal_type != None):
+            signal_data = {
+                    "symbol": stkname,
+                    "signal": signal_type,
+                    "entry_price": e_price,
+                    "stop_loss": "NA",
+                    "target_price": "NA",
+                    "entry_time": str(c_candle["Date"])
+                }
+            redisObject.set(keyBuy+":"+str(token), json.dumps(signal_data))
+            # Test
+            buyData = json.loads(redisObject.get(keyBuy+":"+str(token)))
+            print(f"buyData: {buyData}")
     else:
         print(stkname, "No nearby level")
 
 
-    # if(stkname == "NIFTY50" and signal_type != None):
-    #     # Store in redis
-    #     signal_data = {
-    #             "symbol": stkname,
-    #             "signal": signal_type,
-    #             "entry_price": str(entry),
-    #             "stop_loss": str(stop_loss),
-    #             "target_price": str(target),
-    #             "entry_time": str(now)
-    #         }
-    #     redisObject.set(key, json.dumps(signal_data))
-    #     # Test
-    #     buyData = json.loads(redisObject.get(key))
-    #     print(f"buyData: {buyData}")
+
     return None
     
 
@@ -193,30 +250,30 @@ def process_buy_sell():
             df = pd.read_csv(file)
             df["Date"] = pd.to_datetime(df["Date"], dayfirst=True)
             df = df.sort_values("Date")
-            # # wait for first 1 candles
-            # if len(df)<1: 
-            #     print(f"Not enough data to process {stock['Symbol']}")
-            #     continue
+            # wait for first 2 candles
+            if len(df)<=3: 
+                print(f"Not enough data to process {stock['Symbol']}")
+                continue
 
-            # d_high = df.iloc[:-1]["High"].max()
-            # d_low = df.iloc[:-1]["Low"].min()
-            # last_5_candles = df.tail(5)
-            # print(f"last_5_candles: {last_5_candles}") 
+            d_high = df.iloc[:-1]["High"].max()
+            d_low = df.iloc[:-1]["Low"].min()
+            last_5_candles = df.tail(5)
+            print(f"last_5_candles: {last_5_candles}") 
 
-            #====test=====
-            print(f"df: {len(df)}")
-            for i in range(len(df)):
-                last_5_candles = df.iloc[max(0, i-4):i+1]
-                d_high = df.iloc[0:i]["High"].max()
-                d_low = df.iloc[0:i]["Low"].min()
-                print(f"last_5_candles: {last_5_candles}") 
-                detect_candlestick_pattern(last_5_candles, stock['Symbol'], d_high, d_low)
-                # print(f"waiting 10 second before next stock...")
-                # time.sleep(10)
-            #=============
+            # #====test=====
+            # print(f"df: {len(df)}")
+            # for i in range(len(df)):
+            #     last_5_candles = df.iloc[max(0, i-4):i+1]
+            #     d_high = df.iloc[0:i]["High"].max()
+            #     d_low = df.iloc[0:i]["Low"].min()
+            #     print(f"last_5_candles: {last_5_candles}") 
+            #     detect_candlestick_pattern(last_5_candles, stock['Symbol'], d_high, d_low)
+            #     # print(f"waiting 10 second before next stock...")
+            #     # time.sleep(10)
+            # #=============
 
-            # print(f"Processing stock: {stock['Symbol']}")
-            # detect_candlestick_pattern(last_5_candles, stock['Symbol'], d_high, d_low)
+            print(f"Processing stock: {stock['Symbol']}")
+            detect_candlestick_pattern(last_5_candles, stock['Symbol'], stock["Token"], d_high, d_low)
 
         except Exception as e:
             print(stock["Symbol"], e)
