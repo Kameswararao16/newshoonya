@@ -16,7 +16,7 @@ NIFTYALL = pd.read_csv("FNO_LotSize_Expiry.csv")
 NIFTYALL = NIFTYALL.set_index("Symbol").to_dict("index")
 
 redisObject = redis.Redis(host='localhost', port=6379, db=0)
-keyBuy = "HTA:Buy"
+# keyBuy = "HTA:Buy"
 keyState = "HTA:State"
 #============================================================
 #login to API
@@ -42,6 +42,7 @@ print("API connected")
 # VARIABLES
 allOrders = {}
 buyOpenOrders = {}
+buyClosedOrders = {}
 sellOpenOrders = {}
 activePositions = {}
 daysMTM = 0.0
@@ -74,6 +75,7 @@ def getOrders():
     #--------------------------------------------------
     global allOrders
     global buyOpenOrders
+    global buyClosedOrders
     global sellOpenOrders
     # Get open orders
     allOrders = api.get_order_book()
@@ -94,6 +96,14 @@ def getOrders():
         and order.get("trantype") == "B"
     }
     print("==>buyOpenOrders: ", buyOpenOrders)
+    # Closed bug orders
+    buyClosedOrders = {
+        order["tsym"]: order
+        for order in allOrders
+        if (order.get("status") == "COMPLETE")
+        and order.get("trantype") == "B"
+    }
+    print("==>buyClosedOrders: ", buyClosedOrders)
     # Open Sell orders
     sellOpenOrders = {
         order["tsym"]: order
@@ -123,48 +133,48 @@ def cancelBuyOrders():
     #------------------------------------------------------
 
 
-# Close long open sell orders or order which are in loss beyond limit
-def closeSellOrders():
-    #----------------------------------------------------
-    global sellOpenOrders
-    global activePositions
-    # Cancel long open bug orders
-    now = datetime.now()
-    for order in sellOpenOrders.values():
-        try:
-            # Check if the price is manually overriden
-            pInd = order['prc'].find(".")
-            if( (pInd > 0) and (pInd+2 <= len(order['prc'])) and (order['prc'][pInd+2] == "5") ): 
-                print(f"Manually Overridden.")
-                continue # Manual overridden
+# # Close long open sell orders or order which are in loss beyond limit
+# def closeSellOrders():
+#     #----------------------------------------------------
+#     global sellOpenOrders
+#     global activePositions
+#     # Cancel long open bug orders
+#     now = datetime.now()
+#     for order in sellOpenOrders.values():
+#         try:
+#             # Check if the price is manually overriden
+#             pInd = order['prc'].find(".")
+#             if( (pInd > 0) and (pInd+2 <= len(order['prc'])) and (order['prc'][pInd+2] == "5") ): 
+#                 print(f"Manually Overridden.")
+#                 continue # Manual overridden
 
-            order_time = datetime.strptime(order["norentm"], "%H:%M:%S %d-%m-%Y")
-            # Close Sell order
-            print(float(order['qty']))
-            print(order['tsym'])
-            print(NIFTYALL[order['symname']]['StrikeDiff'] )
-            print(float(activePositions[order['tsym']]['urmtom']))
-            lossTol = float(order['qty']) * -0.15*NIFTYALL[order['symname']]['StrikeDiff'] 
-            print(f"loss tolerence: {lossTol}")
-            if ((now - order_time >= timedelta(minutes=40)) or
-                (lossTol > float(activePositions[order['tsym']]['urmtom'])) ) :
-                # print(f"Closing Order: {order['norenordno']}")
-                # # Cancel the existing order and place a new order with market price
-                # ret = api.cancel_order(orderno=order["norenordno"])
-                # print(ret)
-                print(f"Market order for {order['tsym']} due to time or loss limit exceeded.")
-                nPrice = roundOffCost(float(activePositions[order['tsym']]['lp']))
-                print(f"New Price: {nPrice}")
-                # place a market order to close the position                
-                ret = api.modify_order(exchange=activePositions[order['tsym']]['exch'], 
-                                        tradingsymbol=activePositions[order['tsym']]['tsym'], 
-                                        orderno=sellOpenOrders[activePositions[order['tsym']]['tsym']]["norenordno"], 
-                                        newquantity=activePositions[order['tsym']]['netqty'], newprice_type='LMT', 
-                                        newprice=nPrice, newtrigger_price=nPrice)
-                print(ret)
+#             order_time = datetime.strptime(order["norentm"], "%H:%M:%S %d-%m-%Y")
+#             # Close Sell order
+#             print(float(order['qty']))
+#             print(order['tsym'])
+#             print(NIFTYALL[order['symname']]['StrikeDiff'] )
+#             print(float(activePositions[order['tsym']]['urmtom']))
+#             lossTol = float(order['qty']) * -0.15*NIFTYALL[order['symname']]['StrikeDiff'] 
+#             print(f"loss tolerence: {lossTol}")
+#             if ((now - order_time >= timedelta(minutes=40)) or
+#                 (lossTol > float(activePositions[order['tsym']]['urmtom'])) ) :
+#                 # print(f"Closing Order: {order['norenordno']}")
+#                 # # Cancel the existing order and place a new order with market price
+#                 # ret = api.cancel_order(orderno=order["norenordno"])
+#                 # print(ret)
+#                 print(f"Market order for {order['tsym']} due to time or loss limit exceeded.")
+#                 nPrice = roundOffCost(float(activePositions[order['tsym']]['lp']))
+#                 print(f"New Price: {nPrice}")
+#                 # place a market order to close the position                
+#                 ret = api.modify_order(exchange=activePositions[order['tsym']]['exch'], 
+#                                         tradingsymbol=activePositions[order['tsym']]['tsym'], 
+#                                         orderno=sellOpenOrders[activePositions[order['tsym']]['tsym']]["norenordno"], 
+#                                         newquantity=activePositions[order['tsym']]['netqty'], newprice_type='LMT', 
+#                                         newprice=nPrice, newtrigger_price=nPrice)
+#                 print(ret)
 
-        except Exception as e:
-            print(f"Error processing {order['norenordno']}: {e}")
+#         except Exception as e:
+#             print(f"Error processing {order['norenordno']}: {e}")
 
 
 # Round off cost to 1 decimal place
@@ -180,6 +190,7 @@ def placeSellorder():
     #----------------------------------------------------
     global activePositions
     global sellOpenOrders
+    global buyClosedOrders
     for pos in activePositions:
         print("==>", pos)
         print(f"Active Position Symbol parent: {activePositions[pos]['symname']}")
@@ -204,6 +215,10 @@ def placeSellorder():
         # Fresh sell order
         if pos not in sellOpenOrders:
             print(f"Placing Sell Order for {pos}")
+            if pos not in buyClosedOrders:
+                print(f"Not purchased today. So, no default sell order.")
+                continue 
+
             try:
                 print(f"activePositions[pos]: {activePositions[pos]}")
                 ret = api.place_order(
@@ -238,6 +253,21 @@ def placeSellorder():
 
         else:
             print(f"Sell order already exists for {pos} with correct quantity and price.")
+
+            # Check if the price is manually overriden
+            # sName = activePositions[pos]['tsym']
+            order = sellOpenOrders[activePositions[pos]['tsym']]
+            price = str(order['prc'])
+            pInd = price.find(".")
+
+            if (
+                pInd > 0
+                and pInd + 2 < len(price)
+                and price[pInd + 2] == "5"
+            ):
+                print("Manually Overridden.")
+                continue
+
             # Get type of order
             dname = activePositions[pos].get('dname', '').strip()
             option_type = 'UNKNOWN'
@@ -248,40 +278,49 @@ def placeSellorder():
             print(option_type)
 
             # Get data from redis
-            stateData = json.loads(redisObject.get(keyState+":"+str(activePositions[pos]['und_tk'])))
+            stateData = None
+            try:
+                stateData = json.loads(redisObject.get(keyState+":"+str(activePositions[pos]['und_tk'])))
+            except:
+                print(f"Error occurred while fetching stateData for {activePositions[pos]['und_tk']}")
             print(f"stateData: {stateData}")
             # Live Data of parent symbol
-            liveData = json.loads(redisObject.get("HTA:"+str(activePositions[pos]['und_tk'])))
+            liveData = None
+            try:
+                liveData = json.loads(redisObject.get("HTA:"+str(activePositions[pos]['und_tk'])))
+            except:
+                print(f"Error occurred while fetching liveData for {activePositions[pos]['und_tk']}")
             print(f"liveData: {liveData}")
             closeOrder = False
             pDiff = 0
             nPrice = float(activePositions[pos]['lp'])
             print(f"nPrice: {nPrice}")
             if(stateData != None and liveData != None):
-                mid = (float(stateData['open']) + float(stateData['close'])) / 2
+                # mid = (float(stateData['open']) + float(stateData['close'])) / 2
                 print(f"stateData['high']: {stateData['high']}, stateData['low']: {stateData['low']},  liveData['lp']: {liveData['lp']}")
-                if(option_type == 'PE' and  stateData['candle_color'] == "GREEN"): # (stateData['state'] == "BUY" or (stateData['state'] == "NONE" and
+                pDiff = (float(liveData["lp"]) - float(stateData['Close']))/2
+                print(f"diff: {pDiff}")
+                if( option_type == 'PE' and  stateData["trend"] == "BULLISH"): 
                     print(f"Market condition changed to BUY mode. Try to close Sell order for {pos}.")
-                    pDiff = (float(stateData['high']) - float(liveData["lp"]))/2
-                    print(f"diff: {pDiff}")
                     closeOrder = True
-                elif(option_type == 'CE' and  stateData['candle_color'] == "RED"): #(stateData['state'] == "SELL" or (stateData['state'] == "NONE" and
+                elif( option_type == 'CE' and  stateData["trend"] == "BEARISH"): # More upper wick
                     print(f"Market condition changed to SELL mode. Try to close BUY order for {pos}.")
-                    pDiff = (float(stateData['low']) - float(liveData["lp"]))/2
-                    print(f"diff: {pDiff}")
                     closeOrder = True
             # Close the sell order if the market condition has changed
             if(closeOrder == True):
                 try:
                     if(pDiff > 0):
-                        nPrice =  roundOffCost(nPrice - (1.25 * pDiff))
+                        nPrice =  roundOffCost(nPrice - pDiff)
                     print(f"New Price: {nPrice}")
-                    # place a market order to close the position                
-                    ret = api.modify_order(exchange=activePositions[order['tsym']]['exch'], 
-                                            tradingsymbol=activePositions[order['tsym']]['tsym'], 
-                                            orderno=sellOpenOrders[activePositions[order['tsym']]['tsym']]["norenordno"], 
-                                            newquantity=activePositions[order['tsym']]['netqty'], newprice_type='LMT', 
-                                            newprice=nPrice, newtrigger_price=nPrice)
+                    # place a market order to close the position       
+                    api.modify_order(exchange=activePositions[pos]['exch'], 
+                                tradingsymbol=activePositions[pos]['tsym'], 
+                                orderno=sellOpenOrders[activePositions[pos]['tsym']]["norenordno"], 
+                                newquantity=activePositions[pos]['netqty'], 
+                                newprice_type='SL-LMT', 
+                                newprice=nPrice, 
+                                newtrigger_price=nPrice)
+
                 except Exception as e:
                     print(f"Error processing {sellOpenOrders[activePositions[pos]['tsym']]['norenordno']}: {e}")
         #--------------------------
@@ -466,7 +505,7 @@ while True:
     current_minutes = now.hour * 60 + now.minute
 
     # Trading window: 09:15 to 15:15
-    start_minutes = 9 * 60 + 20
+    start_minutes = 9 * 60 + 21
     buy_end_minutes = 15 * 60 + 2
     end_minutes = 15 * 60 + 14
     if start_minutes <= current_minutes <= end_minutes:
@@ -478,8 +517,8 @@ while True:
             getOrders()
             cancelBuyOrders()
             placeSellorder()
-            closeSellOrders()
-            if start_minutes <= current_minutes <= buy_end_minutes:
+            # closeSellOrders()
+            if current_minutes <= buy_end_minutes:
                 buyNewPositions()
 
         except subprocess.CalledProcessError as e:
@@ -496,4 +535,9 @@ while True:
             print("Processing took longer than 5 minutes. Starting next run immediately.")
     else:
         print("Outside trading hours. Waiting until next trading window...")
+        # handle trades
+        getactivepositions()
+        getOrders()
+        cancelBuyOrders()
+        placeSellorder()
         exit()  # Exit the script if outside trading hours
